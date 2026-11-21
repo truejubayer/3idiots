@@ -1333,6 +1333,7 @@
         const STORAGE_KEY = '3idiots_v2_hide_welcome';
         const welcomeScreen = document.getElementById('welcome-screen');
         const aboutModal = document.getElementById('about-modal');
+        const lightboxModal = document.getElementById('lightbox-modal');
 
         if (localStorage.getItem(STORAGE_KEY) === 'true') {
             welcomeScreen.classList.add('hidden-permanently');
@@ -1350,10 +1351,14 @@
         function closeAboutOnBackdrop(e) { if (e.target === aboutModal) closeAboutModal(); }
 
         /* =====================================================================
-           RELIABLE VIEW NAVIGATION & BACK BUTTON STACK
+           RELIABLE VIEW NAVIGATION + PHONE/BROWSER BACK BUTTON HISTORY
            ===================================================================== */
         let viewStack = ['home-view'];
         let isTransitioning = false;
+        let isHandlingPopState = false;
+
+        // Replace initial entry so pressing back on home doesn't unexpectedly trap user
+        history.replaceState({ view: 'home-view', stack: ['home-view'] }, '', '');
 
         function getActiveViewId() {
             const activeEl = document.querySelector('.view-section.active');
@@ -1423,25 +1428,73 @@
         function openView(targetViewId) {
             if (getActiveViewId() === targetViewId) return;
             viewStack.push(targetViewId);
+            if (!isHandlingPopState) {
+                history.pushState({ view: targetViewId, stack: [...viewStack] }, '', `#${targetViewId}`);
+            }
             transitionToView(targetViewId);
         }
 
         function goHome() {
-            if (getActiveViewId() === 'home-view') return;
+            if (getActiveViewId() === 'home-view') {
+                if (lightboxModal.classList.contains('open')) closeLightbox();
+                if (aboutModal.classList.contains('open')) closeAboutModal();
+                return;
+            }
             viewStack = ['home-view'];
+            if (!isHandlingPopState) {
+                history.pushState({ view: 'home-view', stack: ['home-view'] }, '', '#home-view');
+            }
             transitionToView('home-view');
         }
 
         function handleBack() {
+            if (lightboxModal.classList.contains('open')) {
+                closeLightbox();
+                return;
+            }
+            if (aboutModal.classList.contains('open')) {
+                closeAboutModal();
+                return;
+            }
             if (viewStack.length > 1) {
-                viewStack.pop();
-                const prevViewId = viewStack[viewStack.length - 1];
-                transitionToView(prevViewId);
+                history.back();
             } else {
                 viewStack = ['home-view'];
                 transitionToView('home-view');
             }
         }
+
+        window.addEventListener('popstate', (event) => {
+            if (lightboxModal.classList.contains('open')) {
+                closeLightbox();
+                // Keep user on current gallery view by restoring state if needed
+                if (event.state && event.state.view) {
+                    isHandlingPopState = true;
+                    viewStack = event.state.stack || ['home-view'];
+                    transitionToView(event.state.view);
+                    isHandlingPopState = false;
+                }
+                return;
+            }
+
+            if (aboutModal.classList.contains('open')) {
+                closeAboutModal();
+                return;
+            }
+
+            isHandlingPopState = true;
+            if (event.state && event.state.view) {
+                viewStack = event.state.stack || ['home-view'];
+                transitionToView(event.state.view);
+            } else if (viewStack.length > 1) {
+                viewStack.pop();
+                transitionToView(viewStack[viewStack.length - 1]);
+            } else {
+                viewStack = ['home-view'];
+                transitionToView('home-view');
+            }
+            isHandlingPopState = false;
+        });
 
         /* =====================================================================
            50% OPACITY BACKGROUND SLIDESHOWS (PHOTOS + VIDEOS)
@@ -1484,24 +1537,27 @@
             startSlideRotation(container, staggerIndex);
         }
 
-        function attachVideoSlideshow(container, basePath, videoCount, staggerIndex = 0) {
-            const sampleCount = Math.min(videoCount, 4);
-            if (sampleCount <= 0) {
+        function attachVideoSlideshowFromFiles(container, basePath, videoFiles, staggerIndex = 0) {
+            if (!videoFiles || videoFiles.length === 0) {
                 container.innerHTML = '';
                 return;
             }
 
-            const maxStart = Math.max(1, videoCount - sampleCount + 1);
-            const startNum = Math.floor(Math.random() * maxStart) + 1;
-
             let slidesHTML = '';
-            for (let i = 0; i < sampleCount; i++) {
-                const vidNum = ((startNum + i - 1) % videoCount) + 1;
-                const src = encodeURI(`${basePath}/video (${vidNum}).mp4#t=0.5`);
-                slidesHTML += `<video class="card-bg-slide ${i === 0 ? 'active-slide' : ''}" src="${src}" preload="metadata" muted playsinline onerror="this.remove()"></video>`;
-            }
+            videoFiles.slice(0, 4).forEach((fileName, idx) => {
+                const src = encodeURI(`${basePath}/${fileName}#t=0.5`);
+                slidesHTML += `<video class="card-bg-slide ${idx === 0 ? 'active-slide' : ''}" src="${src}" preload="metadata" muted playsinline onerror="this.remove()"></video>`;
+            });
             container.innerHTML = slidesHTML;
             startSlideRotation(container, staggerIndex);
+        }
+
+        function attachVideoSlideshowByCount(container, basePath, videoCount, staggerIndex = 0) {
+            const files = [];
+            for (let i = 1; i <= videoCount; i++) {
+                files.push(`video (${i}).mp4`);
+            }
+            attachVideoSlideshowFromFiles(container, basePath, files, staggerIndex);
         }
 
         function initHomeSlideshows() {
@@ -1523,7 +1579,7 @@
             attachPhotoSlideshow(homeUnspecPhotoBg, UNSPECIFIED_PHOTOS_CONFIG.folder, UNSPECIFIED_PHOTOS_CONFIG.photoCount, 2);
 
             const homeUnspecVideoBg = document.getElementById('home-unspec-video-bg');
-            attachVideoSlideshow(homeUnspecVideoBg, UNSPECIFIED_VIDEOS_CONFIG.folder, UNSPECIFIED_VIDEOS_CONFIG.videoCount, 3);
+            attachVideoSlideshowByCount(homeUnspecVideoBg, UNSPECIFIED_VIDEOS_CONFIG.folder, UNSPECIFIED_VIDEOS_CONFIG.videoCount, 3);
         }
 
         function renderTimelineCards() {
@@ -1554,7 +1610,12 @@
                 `;
 
                 const bgLayer = card.querySelector('.card-bg-layer');
-                attachPhotoSlideshow(bgLayer, `timeline/${chapter.folder}`, chapter.photoCount, idx + 4);
+                if (chapter.photoCount > 0) {
+                    attachPhotoSlideshow(bgLayer, `timeline/${chapter.folder}`, chapter.photoCount, idx + 4);
+                } else if (chapter.videos.length > 0) {
+                    const vidFiles = chapter.videos.map(v => v.file);
+                    attachVideoSlideshowFromFiles(bgLayer, `timeline/${chapter.folder}`, vidFiles, idx + 4);
+                }
 
                 grid.appendChild(card);
             });
@@ -1836,7 +1897,6 @@
         /* =====================================================================
            FULLSCREEN LIGHTBOX (PHOTO & VIDEO VIEWER + DOWNLOAD)
            ===================================================================== */
-        const lightboxModal = document.getElementById('lightbox-modal');
         let currentLightboxIndex = 0;
 
         function openLightbox(index) {
